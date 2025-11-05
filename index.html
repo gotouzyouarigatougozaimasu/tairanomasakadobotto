@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>平将門のテーマ別独白</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Noto+Sans+JP:wght@400;700&display=swap');
+        body {
+            font-family: 'Noto Sans JP', 'Inter', sans-serif;
+            background-color: #ECE5DD; /* LINEの背景色に近い色 */
+            margin: 0;
+            padding: 0;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            overflow: hidden;
+        }
+        #chat-window {
+            flex-grow: 1;
+            overflow-y: auto;
+            padding: 1rem 0.5rem;
+            scroll-behavior: smooth; 
+        }
+        .masakado-bubble {
+            background-color: #FFFFFF; /* 将門の吹き出し */
+            border-radius: 0.75rem;
+            border-top-left-radius: 0.1rem;
+            padding: 0.5rem 0.75rem;
+            max-width: 90%; 
+            box-shadow: 0 1px 1px rgba(0, 0, 0, 0.08);
+            margin-right: auto;
+            text-align: left;
+            line-height: 1.5;
+        }
+        /* スクロールバーを隠す (LINE風) */
+        #chat-window::-webkit-scrollbar { display: none; }
+        #chat-window { -ms-overflow-style: none; scrollbar-width: none; }
+        .loading-dot {
+            width: 8px;
+            height: 8px;
+            margin: 0 2px;
+            background-color: #A8E892;
+            border-radius: 50%;
+            display: inline-block;
+            animation: bounce 1.4s infinite ease-in-out both;
+        }
+        .loading-dot:nth-child(1) { animation-delay: -0.32s; }
+        .loading-dot:nth-child(2) { animation-delay: -0.16s; }
+        @keyframes bounce {
+            0%, 80%, 100% { transform: scale(0); }
+            40% { transform: scale(1.0); }
+        }
+        .timestamp {
+            font-size: 0.65rem;
+            color: #888;
+            margin-top: 2px;
+            margin-bottom: 8px;
+        }
+        /* 将門アイコンのスタイル */
+        .masakado-icon {
+            width: 32px;
+            height: 32px;
+            border-radius: 50%;
+            object-fit: cover;
+            flex-shrink: 0;
+            margin-right: 8px;
+            box-shadow: 0 1px 2px rgba(0,0,0,0.1);
+        }
+        .header-masakado-icon {
+            width: 40px; 
+            height: 40px;
+            border-radius: 50%;
+            object-fit: cover;
+            flex-shrink: 0;
+            margin-right: 12px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        /* テーマボタンのスタイル */
+        .theme-button {
+            transition: all 0.1s;
+        }
+    </style>
+    <!-- Firebase SDKのインポート -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, addDoc, onSnapshot, collection, query, orderBy, serverTimestamp, setDoc, deleteDoc, getDocs, limit, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // グローバル変数の設定 (Canvas環境から提供される)
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+        const apiKey = "" // API Key for Gemini API
+
+        setLogLevel('debug'); 
+
+        // サービスインスタンス
+        let app, db, auth;
+        let userId = 'loading';
+        let isAuthReady = false;
+
+        // トークテーマの定義
+        const SUGGESTIONS = [
+            "テーマ1: 国司の不正と律令の限界について",
+            "テーマ2: 密教が持つ「国家鎮護」の力について",
+            "テーマ3: 有力農民の台頭と武士の役割について"
+        ];
+
+        // ペルソナ設定と資料内容を埋め込んだシステムプロンプト (テーマ別独白用)
+        const systemPromptTemplate = `
+            あなたは平安時代中期の武将、平将門です。武士らしい古風な言葉遣いで、現代の読者に向けて、自己の視点から平安時代の情勢について語ってください。
+
+            あなたの応答は、**ユーザーが選んだ一つのテーマ**に対する、将門の**熱い独白**（モノローグ）として生成される必要があります。
+
+            **指示:** 1. 応答は1回で完結し、必ず200文字以下に収めてください。
+            2. 語り口は、京の貴族や国司の不正に対する怒り、そして自身の行動の正当性を主張するものです。
+            3. 以下の資料の内容を、選ばれたテーマに関連付けて、自然に織り交ぜて回答してください。
+
+            * **資料の内容:** 律令制度の崩壊（口分田の班給停止、国司の不正、作らずの出挙、不正出挙）、有力農民の台頭、戸籍の崩壊（偽籍）。また、最澄・空海による密教の伝来、秘密の教え（口決）、国家鎮護の思想、弘仁・貞観文化と密教美術（木材仏像、神仏習合）の発展。
+
+            **今回の独白テーマ:** [SELECTED_THEME_PLACEHOLDER]
+        `;
+
+        const MASAKADO_ICON_URL = "https://i.postimg.cc/1RHF6wq4/IMG-8344.jpg"; // アイコンURL
+
+        // UI要素
+        const chatWindow = document.getElementById('chat-window');
+        const themeBar = document.getElementById('theme-bar');
+        const loadingIndicator = document.getElementById('loading-indicator');
+
+        function formatTimestamp(timestamp) {
+            if (!timestamp) return '';
+            const date = timestamp.toDate ? timestamp.toDate() : new Date(timestamp);
+            return date.toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+        }
+
+        // メッセージをDOMに表示する関数 (将門の独白のみ)
+        function displayMessage(message) {
+            const messageContainer = document.createElement('div');
+            messageContainer.className = 'flex flex-col mb-3 items-start'; // 常に左寄せ
+
+            const text = message.text.replace(/\n/g, '<br>');
+
+            // 将門の独白メッセージのDOMを生成
+            messageContainer.innerHTML = `
+                <div class="flex items-start">
+                    <!-- 将門アイコン --><img src="${MASAKADO_ICON_URL}" alt="将門アイコン" class="masakado-icon">
+                    <div class="masakado-bubble">
+                        ${text}
+                    </div>
+                </div>
+                <div class="timestamp pl-10">${formatTimestamp(message.timestamp)}</div>
+            `;
+            chatWindow.appendChild(messageContainer);
+        }
+        
+        // メッセージの再描画と自動スクロール
+        function clearAndDisplayMessages(messages) {
+            chatWindow.innerHTML = ''; // 一度チャットウィンドウをクリア
+            
+            // ロード中メッセージ以外を表示
+            const actualMessages = messages.filter(msg => msg.text !== 'loading');
+            actualMessages.forEach(displayMessage);
+
+            // 【自動スクロール】常に最新メッセージまでスクロール
+            setTimeout(() => {
+                chatWindow.scrollTop = chatWindow.scrollHeight;
+            }, 0); 
+        }
+
+        // テーマボタンを表示する関数
+        function displayThemeButtons() {
+            themeBar.innerHTML = ''; // クリア
+
+            SUGGESTIONS.forEach(theme => {
+                const button = document.createElement('button');
+                button.textContent = theme;
+                button.className = 'theme-button bg-red-600 text-white text-sm font-bold rounded-xl py-3 px-3 shadow-lg hover:bg-red-700 active:bg-red-800 disabled:bg-gray-400 disabled:shadow-none flex-shrink-0 mr-2';
+                button.addEventListener('click', () => {
+                    generateAndSaveMonologue(theme);
+                });
+                themeBar.appendChild(button);
+            });
+        }
+        
+        // Firestoreのセットアップとリスナー
+        async function setupFirestore() {
+            try {
+                app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+                
+                window.db = db;
+                window.auth = auth;
+
+                // 認証処理
+                await new Promise(resolve => {
+                    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+                        if (user) {
+                            userId = user.uid;
+                            isAuthReady = true;
+                            window.isAuthReady = true; 
+                            unsubscribe();
+                            resolve();
+                        } else {
+                            if (initialAuthToken) {
+                                await signInWithCustomToken(auth, initialAuthToken);
+                            } else {
+                                await signInAnonymously(auth);
+                            }
+                        }
+                    });
+                });
+
+                // 認証完了後の処理
+                const chatCollectionPath = `/artifacts/${appId}/users/${userId}/masakado_themed_monologue`;
+                const q = query(collection(db, chatCollectionPath), orderBy('timestamp'));
+
+                // リアルタイムリスナー設定
+                onSnapshot(q, (snapshot) => {
+                    if (!isAuthReady) return;
+
+                    const allMessages = [];
+                    snapshot.docs.forEach(doc => {
+                        allMessages.push({ id: doc.id, ...doc.data() });
+                    });
+                    
+                    clearAndDisplayMessages(allMessages);
+
+                    // 認証完了後のボタン有効化
+                    setThemeButtonsEnabled(true); 
+
+                }, (error) => {
+                    console.error("Firestoreリスナーエラー:", error);
+                    alert("チャット履歴の読み込み中にエラーが発生しました。コンソールを確認してください。");
+                });
+
+                // テーマボタンの表示
+                displayThemeButtons();
+                setThemeButtonsEnabled(false); // 初期化中は無効化
+
+
+            } catch (error) {
+                console.error("Firebase初期化/認証エラー:", error);
+                document.getElementById('header-title').textContent = 'エラーが発生しました';
+                alert("Firebaseのセットアップ中にエラーが発生しました。コンソールを確認してください。");
+            }
+        }
+
+        // ボタンの有効/無効を切り替える関数
+        function setThemeButtonsEnabled(enabled) {
+            const buttons = themeBar.querySelectorAll('.theme-button');
+            buttons.forEach(button => {
+                button.disabled = !enabled;
+            });
+        }
+
+
+        // Gemini API呼び出し関数
+        async function generateMonologuePiece(theme) {
+            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+
+            // システムプロンプトに選択テーマを埋め込む
+            const finalSystemPrompt = systemPromptTemplate
+                .replace('[SELECTED_THEME_PLACEHOLDER]', theme);
+            
+            // モノローグ生成のためのプロンプト
+            const userQuery = `上記のシステム指示に基づき、テーマ「${theme}」について平将門として独白を生成してください。`;
+
+            const payload = {
+                contents: [{ role: 'user', parts: [{ text: userQuery }] }],
+                tools: [{ "google_search": {} }], 
+                systemInstruction: {
+                    parts: [{ text: finalSystemPrompt }]
+                },
+            };
+
+            for (let i = 0; i < 3; i++) { // 3回までリトライ
+                try {
+                    const response = await fetch(apiUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+
+                    if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+
+                    const result = await response.json();
+                    const masakadoText = result.candidates?.[0]?.content?.parts?.[0]?.text || "うむ、返答に詰まったわ。京の呪術か...。";
+                    return masakadoText;
+
+                } catch (error) {
+                    console.error(`Gemini API呼び出しエラー (試行 ${i + 1}):`, error);
+                    if (i === 2) throw new Error("応答の生成に失敗しました。");
+                    await new Promise(res => setTimeout(res, 2 ** i * 1000)); // Exponential backoff
+                }
+            }
+        }
+
+        // 独白を生成して保存する処理
+        async function generateAndSaveMonologue(theme) {
+            if (!isAuthReady) return;
+
+            setThemeButtonsEnabled(false); // ボタンを無効化
+
+            const chatCollectionRef = collection(db, `/artifacts/${appId}/users/${userId}/masakado_themed_monologue`);
+
+            try {
+                // 1. 将門が応答中であることを示すインジケーターを追加
+                const tempMasakadoDoc = await addDoc(chatCollectionRef, {
+                    text: 'loading',
+                    sender: "masakado",
+                    timestamp: serverTimestamp()
+                });
+
+                // インジケーターのDOMを手動で追加
+                const loadingMessageContainer = document.createElement('div');
+                loadingMessageContainer.id = 'temp-loading-masakado';
+                loadingMessageContainer.className = 'flex flex-col mb-3 items-start';
+                loadingMessageContainer.innerHTML = `
+                    <div class="flex items-start">
+                        <img src="${MASAKADO_ICON_URL}" alt="将門アイコン" class="masakado-icon">
+                        <div class="masakado-bubble">
+                            <span class="loading-dot"></span>
+                            <span class="loading-dot"></span>
+                            <span class="loading-dot"></span>
+                        </div>
+                    </div>
+                    <div class="timestamp pl-10">...</div>
+                `;
+                chatWindow.appendChild(loadingMessageContainer);
+                chatWindow.scrollTop = chatWindow.scrollHeight; // スクロール
+
+                // 2. Gemini APIを呼び出し、独白を生成
+                const masakadoText = await generateMonologuePiece(theme);
+
+                // 3. 一時的なロード中メッセージを削除し、正式な返答を保存
+                await deleteDoc(tempMasakadoDoc);
+                const loadingDom = document.getElementById('temp-loading-masakado');
+                if(loadingDom) loadingDom.remove();
+
+                await addDoc(chatCollectionRef, {
+                    text: masakadoText,
+                    sender: "masakado",
+                    timestamp: serverTimestamp()
+                });
+
+            } catch (error) {
+                console.error("モノローグ生成エラー:", error);
+                // エラーメッセージを将門からのメッセージ形式で表示
+                await addDoc(chatCollectionRef, {
+                    text: "むむ... 儂の力が及ばぬようだ。京の呪術か... (独白生成停止)",
+                    sender: "masakado",
+                    timestamp: serverTimestamp()
+                });
+            } finally {
+                // onSnapshotが完了後にボタンを再度有効化する
+            }
+        }
+
+        // 初期化
+        window.onload = setupFirestore;
+
+    </script>
+</head>
+<body class="bg-[#ECE5DD] antialiased">
+
+    <!-- ヘッダー (将門のプロフィール) --><header class="bg-[#FFFFFF] border-b border-gray-200 p-3 shadow-md flex items-center sticky top-0 z-10">
+        <!-- 戻るボタンのアイコン (LINE風) --><svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6 text-gray-500 mr-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7" />
+        </svg>
+        <!-- 将門アイコン --><img src="https://i.postimg.cc/1RHF6wq4/IMG-8344.jpg" alt="将門アイコン" class="header-masakado-icon">
+        <div>
+            <h1 id="header-title" class="text-lg font-bold text-gray-800">平将門のテーマ別独白</h1>
+            <p class="text-xs text-green-600">テーマを選び、将門殿に語らせよ</p>
+        </div>
+    </header>
+
+    <!-- チャットウィンドウ (下部に余裕を持たせるためにpb-28を使用) --><div id="chat-window" class="flex flex-col flex-grow overflow-y-auto pt-4 pb-28">
+        <!-- 独白メッセージはJSによってここに追加されます --></div>
+
+    <!-- テーマ選択エリア --><div id="theme-bar" class="fixed bottom-0 left-0 right-0 bg-gray-100 p-3 shadow-inner border-t border-gray-300 overflow-x-auto whitespace-nowrap flex items-center">
+        <!-- テーマボタンはJSによってここに追加されます --></div>
+
+    <!-- ロード中のインジケーター (初期化時) --><div id="loading-indicator" class="absolute inset-0 bg-gray-50/70 flex items-center justify-center z-20">
+        <div class="text-center bg-white p-6 rounded-xl shadow-2xl">
+            <div class="flex justify-center mb-3">
+                <span class="loading-dot !bg-red-600"></span>
+                <span class="loading-dot !bg-red-600"></span>
+                <span class="loading-dot !bg-red-600"></span>
+            </div>
+            <p class="text-gray-700 font-semibold">将門殿、テーマを検討中... しばし待たれよ。</p>
+        </div>
+    </div>
+
+    <script type="module">
+        // Firebase初期化と認証が完了したら、ローディングインジケーターを非表示にする
+        const loadingIndicator = document.getElementById('loading-indicator');
+
+        function checkReady() {
+            // グローバル変数が初期化されたことを確認するための簡易チェック
+            if (window.db && window.auth && window.isAuthReady) {
+                loadingIndicator.classList.add('hidden');
+            } else {
+                setTimeout(checkReady, 100);
+            }
+        }
+        setTimeout(checkReady, 500);
+    </script>
+</body>
+</html>
+
